@@ -3,12 +3,70 @@
 //
 
 #include "MempoolStatus.h"
+#include "hashrate_history.h"
 
 
 namespace xmreg
 {
 
 using namespace std;
+
+namespace
+{
+
+// Updates the cached hashrate history (front page chart) if the chain tip
+// changed. Runs in the mempool status thread, never in a page request; it
+// reads only the boundary blocks of each section (about 2 per section).
+void
+refresh_hashrate_history(Blockchain* core_storage)
+{
+    if (core_storage == nullptr)
+        return;
+
+    try
+    {
+        cryptonote::BlockchainDB& db = core_storage->get_db();
+
+        hashrate_history::ChainView view;
+
+        view.tip = [&db](uint64_t& tip_height, std::string& tip_hash)
+        {
+            if (db.height() == 0)
+                return false;
+            const crypto::hash top = db.top_block_hash(&tip_height);
+            tip_hash = epee::string_tools::pod_to_hex(top);
+            return true;
+        };
+
+        view.point = [&db](uint64_t height, hashrate_history::ChainPoint& p)
+        {
+            p.height = height;
+            p.cumulative_difficulty = db.get_block_cumulative_difficulty(height);
+            p.timestamp = db.get_block_timestamp(height);
+            return true;
+        };
+
+        hashrate_history::Cache& cache = hashrate_history::global_cache();
+
+        if (cache.refresh(view))
+        {
+            auto snap = cache.get();
+            const hashrate_history::History& h = snap->history;
+            cout << "hashrate history updated: tip " << h.tip_height
+                 << ", sections " << h.sections.size()
+                 << " of " << h.section_blocks << " blocks"
+                 << ", gaps " << h.gap_count()
+                 << ", reads " << h.reads
+                 << ", " << snap->compute_ms << " ms" << endl;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        cerr << "hashrate history refresh failed: " << e.what() << endl;
+    }
+}
+
+} // namespace
 
 
 void
@@ -60,6 +118,9 @@ MempoolStatus::start_mempool_status_thread()
                      loop_index = 0;
                  }
              }
+
+             // cheap tip check; recomputes only after a new block or reorg
+             refresh_hashrate_history(core_storage);
 
              if (MempoolStatus::read_mempool())
              {
@@ -160,7 +221,10 @@ MempoolStatus::read_network_info()
     local_copy.difficulty                 = rpc_network_info.difficulty;
     local_copy.difficulty_top64           = rpc_network_info.difficulty_top64;
     local_copy.target                     = rpc_network_info.target;
-    cryptonote::difficulty_type hash_rate = cryptonote::difficulty_type(rpc_network_info.wide_difficulty) / rpc_network_info.target;
+    // /api/networkinfo hash_rate: difficulty / target (see network_hashrate.h)
+    cryptonote::difficulty_type hash_rate = api_network_hash_rate(
+            cryptonote::difficulty_type(rpc_network_info.wide_difficulty),
+            rpc_network_info.target);
     local_copy.hash_rate                  = (hash_rate & 0xFFFFFFFFFFFFFFFF).convert_to<uint64_t>();
     local_copy.hash_rate_top64            = ((hash_rate >> 64) & 0xFFFFFFFFFFFFFFFF).convert_to<uint64_t>();
     local_copy.tx_count                   = rpc_network_info.tx_count;

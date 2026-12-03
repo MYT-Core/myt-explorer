@@ -53,7 +53,7 @@
     <div class="stat-card">
         <div class="stat-title">Network hashrate</div>
         <div class="stat-value">{{hash_rate}}</div>
-        <div class="stat-sub">Estimated from difficulty</div>
+        <div class="stat-sub">Estimated: current difficulty &divide; {{hash_rate_target}} s target block time</div>
     </div>
     <div class="stat-card">
         <div class="stat-title">Difficulty</div>
@@ -68,9 +68,9 @@
     </div>
     {{/avg_blocktime}}
     <div class="stat-card">
-        <div class="stat-title">Nodes</div>
-        <div class="stat-value">{{visible_nodes}}</div>
-        <div class="stat-sub">Known nodes (estimate) · {{connected_peers}} peers connected</div>
+        <div class="stat-title">Connected peers of this explorer node</div>
+        <div class="stat-value">{{connected_peers}}</div>
+        <div class="stat-sub">Local value, not the network size · nodes in the network: unknown</div>
     </div>
     {{/network_info}}
     {{#emission}}
@@ -88,8 +88,8 @@
 {{#hashrate_chart}}
 <div class="card chart">
     <div class="card-head">
-        <strong>Hashrate</strong>
-        <span>Smoothed estimate, heights {{from_height}}–{{to_height}} · latest {{latest}} · average {{average}}</span>
+        <strong>Historical hashrate</strong>
+        <span>Estimated: work &divide; time per section of {{section_blocks}} blocks (heights {{from_height}}–{{to_height}}{{#genesis_excluded}}, interval from genesis excluded{{/genesis_excluded}}) · latest section {{latest}} · average {{average}}{{#has_gaps}} · {{gaps}} of {{sections}} sections without a valid time span are shown as gaps{{/has_gaps}}</span>
     </div>
     {{{svg}}}
 </div>
