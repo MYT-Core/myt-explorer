@@ -207,3 +207,9 @@ find_package(HIDAPI)
 set(LIBRARIES ${LIBRARIES} ${HIDAPI_LIBRARIES})
 
 target_link_libraries(${PROJECT_NAME} ${LIBRARIES})
+
+# Unit test for the front page network hashrate card (no daemon needed).
+# Run with: ctest --test-dir <build-dir> -R network_hashrate --output-on-failure
+enable_testing()
+add_executable(network_hashrate_test unit_tests/network_hashrate_test.cpp)
+add_test(NAME network_hashrate COMMAND network_hashrate_test)

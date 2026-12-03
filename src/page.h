@@ -26,6 +26,7 @@
 
 #include "CurrentBlockchainStatus.h"
 #include "MempoolStatus.h"
+#include "network_hashrate.h"
 
 #include "../ext/crow_all.h"
 
@@ -805,21 +806,14 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
         = MempoolStatus::current_network_info;
 
     // perapre network info mstch::map for the front page
-    string hash_rate;
 
-    double hr_d;
-    char metric_prefix;
-
-    cryptonote::difficulty_type hr = make_difficulty(
-            current_network_info.hash_rate, 
-            current_network_info.hash_rate_top64);
-
-    get_metric_prefix(hr, hr_d, metric_prefix);
-
-    if (metric_prefix != 0)
-        hash_rate = fmt::format("{:0.3f} {:c}H/s", hr_d, metric_prefix);
-    else
-        hash_rate = fmt::format("{:s} H/s", hr.str());
+    // Network hashrate card: current difficulty / target block time, the
+    // same formula as /api/networkinfo (MempoolStatus::read_network_info).
+    // It is not taken from the history chart below.
+    string hash_rate = format_network_hashrate(
+            make_difficulty(current_network_info.difficulty,
+                            current_network_info.difficulty_top64),
+            current_network_info.target);
 
     pair<string, string> network_info_age = get_age(local_copy_server_timestamp,
                                                     current_network_info.info_timestamp);
@@ -991,10 +985,6 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
                 {"from_height", static_cast<uint64_t>(0)},
                 {"to_height"  , tip_height}
         };
-
-        // Keep hashrate card consistent with chart headline.
-        mstch::map& net_map = boost::get<mstch::map>(context["network_info"]);
-        net_map["hash_rate"] = format_hashrate(smoothed.back());
     }
 
     // median size of 100 blocks
