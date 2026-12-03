@@ -4970,7 +4970,11 @@ get_tx_details(const transaction& tx,
     }
     else
     {
-        txd.hash = get_pruned_transaction_hash(tx, tx.prunable_hash);
+        // MYT core >= v1.1.0 returns a status and writes the hash to an out
+        // parameter. On failure (e.g. pruned v1 tx) keep the previous
+        // behaviour of the old API, which returned null_hash.
+        if (!get_pruned_transaction_hash(tx, tx.prunable_hash, txd.hash))
+            txd.hash = crypto::null_hash;
     }
 
     // get tx public key from extra
