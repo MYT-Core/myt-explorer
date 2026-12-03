@@ -60,6 +60,39 @@ int main()
     // Other target times use the daemon's value, not a fixed 60 s.
     expect(970662, 120, "8.089 kH/s");
 
+    // /api/networkinfo hash_rate (integer H/s) uses the same quotient as the
+    // card: 970662 / 60 = 16177.7 -> API 16177, card "16.178 kH/s".
+    struct api_case { uint128_t difficulty; uint64_t target; uint128_t api; };
+    const api_case api_cases[] = {
+        {970662, 60, 16177},
+        {939738, 60, 15662},
+        {uint128_t(1) << 64, 60, (uint128_t(1) << 64) / 60},
+        {970662, 0, 0},
+    };
+    for (const api_case& c : api_cases)
+    {
+        const uint128_t got = xmreg::api_network_hash_rate(c.difficulty, c.target);
+        const bool ok = (got == c.api);
+        std::printf("%s api difficulty=%s target=%llu -> %s (expected %s)\n",
+                    ok ? "PASS" : "FAIL", c.difficulty.str().c_str(),
+                    static_cast<unsigned long long>(c.target),
+                    got.str().c_str(), c.api.str().c_str());
+        if (!ok)
+            ++failures;
+        // card and API agree to the displayed precision
+        if (c.target != 0)
+        {
+            const std::string card = xmreg::format_network_hashrate(c.difficulty, c.target);
+            const std::string from_api = xmreg::format_hashrate_hs(
+                    static_cast<long double>(got.convert_to<long double>()));
+            const bool close = card.substr(card.size() - 4) == from_api.substr(from_api.size() - 4);
+            std::printf("%s card \"%s\" / api \"%s\" same unit\n",
+                        close ? "PASS" : "FAIL", card.c_str(), from_api.c_str());
+            if (!close)
+                ++failures;
+        }
+    }
+
     if (failures)
     {
         std::printf("%d test(s) failed\n", failures);

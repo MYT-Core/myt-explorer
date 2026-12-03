@@ -24,17 +24,14 @@ namespace xmreg
 // target of zero from the daemon).
 static const char* const NETWORK_HASHRATE_UNKNOWN = "\xE2\x80\x94"; // U+2014
 
+// Formats a hashrate in H/s with a metric prefix and three decimals
+// ("16.178 kH/s"); values below 1000 H/s are shown without decimals.
+// Non-finite or negative values are shown as unknown.
 inline std::string
-format_network_hashrate(const boost::multiprecision::uint128_t& difficulty,
-                        uint64_t target_seconds)
+format_hashrate_hs(long double hs)
 {
-    if (target_seconds == 0 || difficulty == 0)
+    if (!(hs >= 0.0L) || hs > 1e30L)
         return NETWORK_HASHRATE_UNKNOWN;
-
-    // Integer and fractional parts are kept exact in 128-bit arithmetic;
-    // only the final, already scaled value is converted to floating point.
-    long double hs = difficulty.convert_to<long double>()
-                     / static_cast<long double>(target_seconds);
 
     static const char* const units[] = {"H/s", "kH/s", "MH/s", "GH/s",
                                         "TH/s", "PH/s", "EH/s"};
@@ -63,6 +60,33 @@ format_network_hashrate(const boost::multiprecision::uint128_t& difficulty,
         std::snprintf(buf, sizeof(buf), "%.3Lf %s", hs, units[unit]);
 
     return std::string(buf);
+}
+
+// hash_rate field of /api/networkinfo: integer H/s, difficulty / target.
+// A target of 0 yields 0 instead of a division by zero.
+inline boost::multiprecision::uint128_t
+api_network_hash_rate(const boost::multiprecision::uint128_t& difficulty,
+                      uint64_t target_seconds)
+{
+    if (target_seconds == 0)
+        return 0;
+    return difficulty / target_seconds;
+}
+
+// Front page card: the same quotient, shown with three decimals.
+inline std::string
+format_network_hashrate(const boost::multiprecision::uint128_t& difficulty,
+                        uint64_t target_seconds)
+{
+    if (target_seconds == 0 || difficulty == 0)
+        return NETWORK_HASHRATE_UNKNOWN;
+
+    // The quotient is taken from the 128-bit difficulty; only the final
+    // value is converted to floating point.
+    long double hs = difficulty.convert_to<long double>()
+                     / static_cast<long double>(target_seconds);
+
+    return format_hashrate_hs(hs);
 }
 
 } // namespace xmreg

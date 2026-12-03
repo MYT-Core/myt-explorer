@@ -27,6 +27,7 @@
 #include "CurrentBlockchainStatus.h"
 #include "MempoolStatus.h"
 #include "network_hashrate.h"
+#include "hashrate_history.h"
 
 #include "../ext/crow_all.h"
 
@@ -738,7 +739,6 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
 
     // Metrics are independent from explorer pagination.
     vector<uint64_t> metrics_block_intervals_sec;
-    vector<double> metrics_hashrates_hs;
 
     if (tip_height > 1)
     {
@@ -761,43 +761,6 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
                 continue;
 
             metrics_block_intervals_sec.push_back(curr_blk.timestamp - prev_blk.timestamp);
-        }
-
-        // 2) Full history hashrate from height 1..tip, downsampled into buckets.
-        size_t target_points = static_cast<size_t>(std::min<uint64_t>(200, tip_height));
-        uint64_t bucket_size = std::max<uint64_t>(1, tip_height / std::max<size_t>(1, target_points));
-
-        for (uint64_t bucket_start = 1; bucket_start <= tip_height; bucket_start += bucket_size)
-        {
-            uint64_t bucket_end = std::min<uint64_t>(tip_height, bucket_start + bucket_size - 1);
-            double bucket_sum = 0.0;
-            uint64_t bucket_n = 0;
-
-            for (uint64_t h = bucket_start; h <= bucket_end; ++h)
-            {
-                block curr_blk;
-                block prev_blk;
-
-                if (!mcore->get_block_by_height(h, curr_blk)
-                        || !mcore->get_block_by_height(h - 1, prev_blk))
-                    continue;
-
-                if (curr_blk.timestamp <= prev_blk.timestamp)
-                    continue;
-
-                uint64_t solve_time = curr_blk.timestamp - prev_blk.timestamp;
-                cryptonote::difficulty_type diff = core_storage->get_db().get_block_difficulty(h);
-                double est_hashrate = diff.convert_to<double>() / static_cast<double>(solve_time);
-
-                if (std::isfinite(est_hashrate) && est_hashrate > 0.0)
-                {
-                    bucket_sum += est_hashrate;
-                    ++bucket_n;
-                }
-            }
-
-            if (bucket_n > 0)
-                metrics_hashrates_hs.push_back(bucket_sum / static_cast<double>(bucket_n));
         }
     }
 
@@ -825,21 +788,21 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
         current_network_info.current = true;
     }
 
+    // Peers connected to this explorer's own daemon. This is a local value
+    // and is never shown as the number of nodes in the network; a
+    // network-wide node count is not available and is shown as unknown.
     uint64_t connected_peers = current_network_info.outgoing_connections_count
                                + current_network_info.incoming_connections_count;
-    // Estimate running nodes from currently connected peers and count this
-    // explorer's own daemon as one node.
-    uint64_t running_nodes_est = connected_peers + 1;
 
     context["network_info"] = mstch::map {
             {"difficulty"        , current_network_info.difficulty},
             {"hash_rate"         , hash_rate},
+            {"hash_rate_target"  , current_network_info.target},
             {"fee_per_kb"        , print_money(current_network_info.fee_per_kb)},
             {"alt_blocks_no"     , current_network_info.alt_blocks_count},
             {"have_alt_block"    , (current_network_info.alt_blocks_count > 0)},
             {"tx_pool_size"      , current_network_info.tx_pool_size},
             {"connected_peers"   , connected_peers},
-            {"visible_nodes"     , running_nodes_est},
             {"block_size_limit"  , string {current_network_info.block_size_limit_str}},
             {"block_size_median" , string {current_network_info.block_size_median_str}},
             {"is_current_info"   , current_network_info.current},
@@ -868,123 +831,28 @@ index2(uint64_t page_no = 0, bool refresh_page = false)
         };
     }
 
-    if (!metrics_hashrates_hs.empty())
+    // Historical hashrate chart. Computed in the background (MempoolStatus
+    // thread) and cached per chain tip; this request only reads the cache
+    // and never walks the chain (see hashrate_history.h).
+    if (auto snap = hashrate_history::global_cache().get())
     {
-        vector<double> smoothed;
-        smoothed.reserve(metrics_hashrates_hs.size());
+        const hashrate_history::History& hist = snap->history;
 
-        const double alpha = 0.22;
-        double ema = metrics_hashrates_hs.front();
-        smoothed.push_back(ema);
-
-        for (size_t idx = 1; idx < metrics_hashrates_hs.size(); ++idx)
+        if (hist.valid_count() > 0 && !snap->svg.empty())
         {
-            ema = alpha * metrics_hashrates_hs[idx] + (1.0 - alpha) * ema;
-            smoothed.push_back(ema);
+            context["hashrate_chart"] = mstch::map {
+                    {"svg"             , snap->svg},
+                    {"latest"          , snap->latest},
+                    {"average"         , snap->average},
+                    {"sections"        , static_cast<uint64_t>(hist.sections.size())},
+                    {"section_blocks"  , hist.section_blocks},
+                    {"gaps"            , static_cast<uint64_t>(hist.gap_count())},
+                    {"has_gaps"        , hist.gap_count() > 0},
+                    {"genesis_excluded", hist.genesis_excluded},
+                    {"from_height"     , hist.first_before},
+                    {"to_height"       , hist.tip_height}
+            };
         }
-
-        size_t chart_points = smoothed.size();
-        size_t chart_start = 0;
-
-        double min_v = smoothed[chart_start];
-        double max_v = smoothed[chart_start];
-        double avg_v = 0.0;
-
-        for (size_t idx = chart_start; idx < smoothed.size(); ++idx)
-        {
-            min_v = std::min(min_v, smoothed[idx]);
-            max_v = std::max(max_v, smoothed[idx]);
-            avg_v += smoothed[idx];
-        }
-
-        avg_v /= static_cast<double>(chart_points);
-
-        const double span = std::max(1e-12, max_v - min_v);
-
-        auto format_hashrate = [](double hs) -> string
-        {
-            static const char* units[] = {"H/s", "kH/s", "MH/s", "GH/s", "TH/s"};
-            size_t unit_idx = 0;
-            while (hs >= 1000.0 && unit_idx < 4)
-            {
-                hs /= 1000.0;
-                ++unit_idx;
-            }
-            return fmt::format("{:0.3f} {}", hs, units[unit_idx]);
-        };
-
-        // Server-side SVG chart (no JavaScript needed).
-        const double svg_w = 660.0;
-        const double svg_h = 170.0;
-        const double pad_l = 42.0;
-        const double pad_r = 10.0;
-        const double pad_t = 12.0;
-        const double pad_b = 24.0;
-        const double plot_w = svg_w - pad_l - pad_r;
-        const double plot_h = svg_h - pad_t - pad_b;
-
-        std::ostringstream polyline_points;
-        std::ostringstream area_points;
-
-        double first_x = pad_l;
-        double last_x = pad_l;
-
-        for (size_t i_pt = 0; i_pt < chart_points; ++i_pt)
-        {
-            size_t idx = chart_start + i_pt;
-            double x = pad_l + ((chart_points == 1)
-                                ? 0.0
-                                : (plot_w * static_cast<double>(i_pt) / static_cast<double>(chart_points - 1)));
-            double y_norm = (smoothed[idx] - min_v) / span;
-            double y = pad_t + (1.0 - y_norm) * plot_h;
-
-            if (i_pt == 0) first_x = x;
-            if (i_pt == chart_points - 1) last_x = x;
-
-            polyline_points << fmt::format("{:0.1f},{:0.1f} ", x, y);
-        }
-
-        area_points << fmt::format("{:0.1f},{:0.1f} ", first_x, pad_t + plot_h);
-        area_points << polyline_points.str();
-        area_points << fmt::format("{:0.1f},{:0.1f}", last_x, pad_t + plot_h);
-
-        std::ostringstream svg;
-        svg << "<svg viewBox='0 0 660 170' width='660' height='170' "
-               "role='img' aria-label='Smoothed estimated hashrate chart'>";
-        svg << "<rect x='0' y='0' width='660' height='170' fill='none' stroke='#2a2a2a' />";
-        for (int g = 0; g <= 4; ++g)
-        {
-            double gy = pad_t + plot_h * static_cast<double>(g) / 4.0;
-            svg << fmt::format("<line x1='{:.1f}' y1='{:.1f}' x2='{:.1f}' y2='{:.1f}' "
-                               "stroke='#1f1f1f' stroke-width='1' />",
-                               pad_l, gy, pad_l + plot_w, gy);
-        }
-        svg << "<polygon points='" << area_points.str()
-            << "' fill='#43bfff' fill-opacity='0.20' />";
-        svg << "<polyline points='" << polyline_points.str()
-            << "' fill='none' stroke='#5de3ff' stroke-width='2.2' />";
-        svg << fmt::format("<text x='{:.1f}' y='{:.1f}' fill='#a9a9a9' font-size='10'>H0</text>",
-                           pad_l, svg_h - 4.0);
-        svg << fmt::format("<text x='{:.1f}' y='{:.1f}' fill='#a9a9a9' font-size='10' text-anchor='middle'>H{}</text>",
-                           pad_l + plot_w * 0.5, svg_h - 4.0, tip_height / 2);
-        svg << fmt::format("<text x='{:.1f}' y='{:.1f}' fill='#a9a9a9' font-size='10' text-anchor='end'>H{}</text>",
-                           pad_l + plot_w, svg_h - 4.0, tip_height);
-        svg << fmt::format("<text x='4' y='{:.1f}' fill='#a9a9a9' font-size='10'>{}</text>",
-                           pad_t + 8.0, format_hashrate(max_v));
-        svg << fmt::format("<text x='4' y='{:.1f}' fill='#a9a9a9' font-size='10'>{}</text>",
-                           pad_t + plot_h * 0.5 + 4.0, format_hashrate((max_v + min_v) * 0.5));
-        svg << fmt::format("<text x='4' y='{:.1f}' fill='#a9a9a9' font-size='10'>{}</text>",
-                           pad_t + plot_h, format_hashrate(min_v));
-        svg << "</svg>";
-
-        context["hashrate_chart"] = mstch::map {
-                {"svg"    , svg.str()},
-                {"latest" , format_hashrate(smoothed.back())},
-                {"average", format_hashrate(avg_v)},
-                {"points" , static_cast<uint64_t>(chart_points)},
-                {"from_height", static_cast<uint64_t>(0)},
-                {"to_height"  , tip_height}
-        };
     }
 
     // median size of 100 blocks
