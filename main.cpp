@@ -24,6 +24,10 @@ struct htmlresponse: public crow::response
             : crow::response {std::move(_body)}
     {
         add_header("Content-Type", "text/html; charset=utf-8");
+        add_header("X-Content-Type-Options", "nosniff");
+        add_header("X-Frame-Options", "DENY");
+        add_header("Referrer-Policy", "no-referrer");
+        add_header("Content-Security-Policy", "object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     }
 };
 
@@ -35,8 +39,17 @@ struct jsonresponse: public crow::response
         add_header("Access-Control-Allow-Origin", "*");
         add_header("Access-Control-Allow-Headers", "Content-Type");
         add_header("Content-Type", "application/json");
+        add_header("X-Content-Type-Options", "nosniff");
     }
 };
+}
+
+// Value of a numeric query parameter, or default_value if it is missing or does not start with a digit.
+static string
+number_param(const crow::request& req, const char* name, const char* default_value)
+{
+    const char* value = req.url_params.get(name);
+    return value && value[0] >= '0' && value[0] <= '9' ? string(value) : string(default_value);
 }
 
 int
@@ -573,11 +586,9 @@ main(int ac, const char* av[])
         CROW_ROUTE(app, "/api/transactions").methods("GET"_method)
         ([&](const crow::request &req) {
 
-            string page = regex_search(req.raw_url, regex {"page=\\d+"}) ?
-                          req.url_params.get("page") : "0";
+            string page = number_param(req, "page", "0");
 
-            string limit = regex_search(req.raw_url, regex {"limit=\\d+"}) ?
-                           req.url_params.get("limit") : "25";
+            string limit = number_param(req, "limit", "25");
 
             myxmr::jsonresponse r{xmrblocks.json_transactions(
                     remove_bad_chars(page), remove_bad_chars(limit))};
@@ -588,14 +599,12 @@ main(int ac, const char* av[])
         CROW_ROUTE(app, "/api/mempool").methods("GET"_method)
         ([&](const crow::request &req) {
 
-            string page = regex_search(req.raw_url, regex {"page=\\d+"}) ?
-                          req.url_params.get("page") : "0";
+            string page = number_param(req, "page", "0");
 
             // default value for limit is some large number, so that
             // a call to api/mempool without any limit return all
             // mempool txs
-            string limit = regex_search(req.raw_url, regex {"limit=\\d+"}) ?
-                           req.url_params.get("limit") : "100000000";
+            string limit = number_param(req, "limit", "100000000");
 
             myxmr::jsonresponse r{xmrblocks.json_mempool(
                     remove_bad_chars(page), remove_bad_chars(limit))};
@@ -646,6 +655,10 @@ main(int ac, const char* av[])
             return myxmr::htmlresponse(xmrblocks.index2(page_no, refresh_page));
         });
     }
+
+    // Crow closes idle connections after 5 s by default. Cloudflare reuses connections to the
+    // origin, so keep them open longer: a request must not hit a connection that is being closed.
+    app.timeout(120);
 
     // run the crow http server
 
