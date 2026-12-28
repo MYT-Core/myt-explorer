@@ -97,6 +97,9 @@ MempoolStatus::start_mempool_status_thread()
 
             while (true)
             {
+             // an exception must not leave this thread, it would end the whole explorer
+             try
+             {
 
              // we just query network status every minute. No sense
              // to do it as frequently as getting mempool data.
@@ -129,6 +132,12 @@ MempoolStatus::start_mempool_status_thread()
                  cout << "mempool status txs: "
                       << current_mempool_txs.size()
                       << endl;
+             }
+
+             }
+             catch (const std::exception& e)
+             {
+                 cerr << "Mempool status update failed: " << e.what() << endl;
              }
 
              // when we reach top of the blockchain, update

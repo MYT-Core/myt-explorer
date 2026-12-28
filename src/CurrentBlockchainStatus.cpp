@@ -55,15 +55,23 @@ CurrentBlockchainStatus::start_monitor_blockchain_thread()
                    {
                        Emission current_emission = total_emission_atomic;
 
-                       current_height = core_storage->get_current_blockchain_height();
+                       // an exception must not leave this thread, it would end the whole explorer
+                       try
+                       {
+                           current_height = core_storage->get_current_blockchain_height();
 
-                       // scan 10000 blocks for emissiom or if we are at the top of
-                       // the blockchain, only few top blocks
-                       update_current_emission_amount();
+                           // scan 10000 blocks for emissiom or if we are at the top of
+                           // the blockchain, only few top blocks
+                           update_current_emission_amount();
 
-                       cout << "current emission: " << string(current_emission) << endl;
+                           cout << "current emission: " << string(current_emission) << endl;
 
-                       save_current_emission_amount();
+                           save_current_emission_amount();
+                       }
+                       catch (const std::exception& e)
+                       {
+                           cerr << "Emission update failed: " << e.what() << endl;
+                       }
 
                        if (current_emission.blk_no < current_height - blockchain_chunk_size)
                        {

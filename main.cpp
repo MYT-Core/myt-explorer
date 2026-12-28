@@ -1,6 +1,9 @@
 #define CROW_ENABLE_SSL
 #define CROW_MAIN
 
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include "src/page.h"
 
 #include "ext/crow_all.h"
@@ -52,9 +55,29 @@ number_param(const crow::request& req, const char* name, const char* default_val
     return value && value[0] >= '0' && value[0] <= '9' ? string(value) : string(default_value);
 }
 
+// Every connection needs a file descriptor. The usual soft limit of 1024 is reached by a burst of
+// connections, so raise it as far as the hard limit allows (at most 65536).
+static void
+raise_open_file_limit()
+{
+#ifndef _WIN32
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return;
+    const rlim_t wanted = rl.rlim_max == RLIM_INFINITY ? 65536 : std::min<rlim_t>(rl.rlim_max, 65536);
+    if (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= wanted)
+        return;
+    rl.rlim_cur = wanted;
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+        cerr << "Could not raise the open file limit" << endl;
+#endif
+}
+
 int
 main(int ac, const char* av[])
 {
+    raise_open_file_limit();
+
 
     // get command line options
     xmreg::CmdLineOptions opts {ac, av};
@@ -655,10 +678,6 @@ main(int ac, const char* av[])
             return myxmr::htmlresponse(xmrblocks.index2(page_no, refresh_page));
         });
     }
-
-    // Crow closes idle connections after 5 s by default. Cloudflare reuses connections to the
-    // origin, so keep them open longer: a request must not hit a connection that is being closed.
-    app.timeout(120);
 
     // run the crow http server
 
